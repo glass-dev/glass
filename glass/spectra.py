@@ -106,6 +106,7 @@ def nonlimber_cls(  # noqa: PLR0913
     nthread: int | None = None,
     density: float = 217,
     q: float = 30.0,
+    robust: bool = True,
 ) -> list[NDArray[np.float64]]:
     r"""
     Compute the angular power spectra of matter shells without Limber.
@@ -161,6 +162,12 @@ def nonlimber_cls(  # noqa: PLR0913
         The k-support of shell :math:`a` is cut to
         :math:`[0.3 \, \nu / \chi_{\max}, \max(3 \nu / \chi_{\min},
         q / \Delta\chi)]` with :math:`\nu = \ell + 1/2`.
+    robust
+        Guard against rare isolated pylevin errors by solving each
+        wavenumber twice and taking a median of three where the two
+        disagree. This doubles the cost. The errors reach a few per cent
+        of single shell spectra, but in tests sums over many shells, such
+        as lensing spectra, changed by less than 1e-4 without it.
 
     Returns
     -------
@@ -205,7 +212,7 @@ def nonlimber_cls(  # noqa: PLR0913
                 ell=el,
                 nthread=nthread,
             )
-            inner[a, i, m] = _robust(call, k[m])
+            inner[a, i, m] = _robust(call, k[m]) if robust else call(k[m])
     cl = np.empty((n, n, len(ell)))
     for i in range(len(ell)):  # per l keeps the (n, n, nk) temporary small
         cl[..., i] = (
