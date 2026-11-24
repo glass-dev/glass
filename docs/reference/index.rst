@@ -6,6 +6,7 @@ Function reference
    :maxdepth: 1
 
    shells
+   spectra
    fields
    points
    shapes
