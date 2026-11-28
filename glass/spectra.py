@@ -8,8 +8,8 @@ Angular power spectra of GLASS matter shells without the Limber
 approximation, using the Levin method for the Bessel integrals as
 implemented by `pylevin <https://github.com/rreischke/levin_bessel>`_.
 
-This module requires the optional ``pylevin`` and ``scipy`` packages
-and is not imported by ``import glass``.
+This module requires the optional ``pylevin`` (2.0.1 or later) and
+``scipy`` packages and is not imported by ``import glass``.
 
 .. autofunction:: nonlimber_cls
 .. autofunction:: nonlimber_plan
@@ -27,13 +27,22 @@ __lazy_modules__ = [
 
 import dataclasses
 import functools
+import importlib.metadata
+import itertools
 import os
+import re
 from typing import TYPE_CHECKING
 
 import numpy as np
 import pylevin
 from scipy import sparse
 from scipy.interpolate import CubicSpline
+
+# 2.0 exports quadrature rules, 2.0.1 refines unresolved integrands
+_PYLEVIN = re.match(r"(\d+)\.(\d+)\.(\d+)", importlib.metadata.version("pylevin"))
+if _PYLEVIN is None or tuple(map(int, _PYLEVIN.groups())) < (2, 0, 1):
+    msg = "glass.spectra requires pylevin 2.0.1 or later"
+    raise ImportError(msg)
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
@@ -84,10 +93,11 @@ def _robust(
     """
     Compute I(ell, k) robustly against rare pylevin glitches.
 
-    pylevin returns garbage at rare isolated k (deterministic, any size,
-    up to several per cent of the amplitude, and flipped by 1e-16 input
-    changes). Each n_col has its own glitches, and I(k) is not smooth on
-    the k grid at high l, so neighbour tests cannot find them. Compute
+    pylevin returns wrong values at rare isolated k (deterministic, and
+    flipped by 1e-16 input changes). With 2.0.1 they reach 3e-3 of the
+    amplitude at n_col 8 and 3e-2 at n_col 6 in tests. Each n_col has
+    its own glitches, and I(k) is not smooth on the k grid at high l,
+    so neighbour tests cannot find them. Compute
     every k at n_col 8 and 6; where they disagree by more than *tol*
     times the 98th percentile amplitude, also compute n_col 10 and take
     the median of the three. pylevin pairs n_col (9 == 10, 11 == 12), so
@@ -128,82 +138,69 @@ def _k_mask(
     return (k >= 0.3 * nu / hi) & (k <= max(kmax, q / (hi - lo)))
 
 
-def _knots(
-    a: int,
-    dx: float,
-    nknot: int,
-) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
-    """Knots of the two halves of shell *a* on [a dx, (a + 2) dx]."""
-    left = np.linspace(a * dx, (a + 1) * dx, nknot)
-    right = np.linspace((a + 1) * dx, (a + 2) * dx, nknot)
-    return left, right
-
-
-def _basis(
+def _rules(  # noqa: PLR0913, PLR0917
     x: NDArray[np.float64],
-    left: NDArray[np.float64],
-    right: NDArray[np.float64],
-) -> NDArray[np.float64]:
-    """
-    Evaluate the piecewise cubic basis of a shell at *x*.
-
-    Not-a-knot cubic splines on the two halves of the shell, joined
-    continuously at the kink of the triangular window. Column *j* is
-    the spline of unit value at the *j*-th of the ``2 nknot - 1`` knots.
-    """
-    n = len(left)
-    basis = np.zeros((len(x), 2 * n - 1))
-    lm = x <= left[-1]
-    basis[lm, :n] = CubicSpline(left, np.eye(n))(x[lm])
-    basis[~lm, n - 1 :] = CubicSpline(right, np.eye(n))(x[~lm])
-    return basis
-
-
-def _rule(  # noqa: PLR0913
-    chi: NDArray[np.float64],
     f: NDArray[np.float64],
+    lo: NDArray[np.float64],
+    hi: NDArray[np.float64],
     ks: NDArray[np.float64],
-    ell: int,
-    knots: tuple[NDArray[np.float64], NDArray[np.float64]],
+    ells: NDArray[np.int_],
+    integrand: NDArray[np.int_],
     *,
     ncol: int,
     nthread: int,
-) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
+) -> tuple[NDArray[np.float64], NDArray[np.float64], NDArray[np.int_], NDArray]:
     """
-    Compute pylevin quadrature rules for the integrals of *f* at *ks*.
+    Compute pylevin quadrature rules for many integrals at once.
 
-    The first call determines the subintervals, the second stores the
-    rules. Returns the rules combined with the basis of the *knots* into
-    a matrix from integrand values at the knots to integrals, and the
-    integrals of *f*.
+    Integral *p* is of column ``integrand[p]`` of *f* times the Bessel
+    function of order ``ells[p]`` at ``ks[p] x``, from ``lo[p]`` to
+    ``hi[p]``, as in one diagonal pylevin instance with an integrand
+    map. The first call determines the subintervals, the second stores
+    the rules. Returns the nodes, weights and offsets of the rules, and
+    the integrals.
     """
-    lp = pylevin.pylevin(0, chi, f, True, True, nthread, True)  # noqa: FBT003
+    lp = pylevin.pylevin(0, x, f, False, False, nthread, True)  # noqa: FBT003
     lp.set_levin(ncol, 32, 1e-4, True, False, 0.0)  # noqa: FBT003
     out = np.zeros(len(ks))
-    args = (
-        np.full(len(ks), chi[0]),
-        np.full(len(ks), chi[-1]),
-        ks,
-        np.full(len(ks), int(ell)),
-        out,
+    for _ in range(2):
+        lp.levin_integrate_bessel_single(lo, hi, ks, ells, out, integrand=integrand)
+    nodes, weights, offsets = lp.get_quadrature()
+    return np.asarray(nodes), np.asarray(weights), np.asarray(offsets), out
+
+
+def _rule_matrix(
+    nodes: NDArray[np.float64],
+    weights: NDArray[np.float64],
+    offsets: NDArray[np.int_],
+    knots: NDArray[np.float64],
+) -> NDArray[np.float64]:
+    """
+    Combine rules with the not-a-knot cubic spline through *knots*.
+
+    The rules are those of the integrals between *offsets*. Returns the
+    matrix from integrand values at the knots to integrals.
+    """
+    n = len(offsets) - 1
+    s = slice(offsets[0], offsets[-1])
+    row = np.repeat(np.arange(n), np.diff(offsets))
+    rule = sparse.csr_matrix(
+        (weights[s], (row, np.arange(len(row)))), shape=(n, len(row))
     )
-    lp.levin_integrate_bessel_single(*args)
-    lp.levin_integrate_bessel_single(*args)
-    x, w, offsets = lp.get_quadrature()
-    row = np.repeat(np.arange(len(ks)), np.diff(offsets))
-    rule = sparse.csr_matrix((w, (row, np.arange(len(x)))), shape=(len(ks), len(x)))
-    return np.asarray(rule @ _basis(np.asarray(x), *knots)), out
+    return np.asarray(rule @ CubicSpline(knots, np.eye(len(knots)))(nodes[s]))
 
 
 @dataclasses.dataclass(frozen=True)
 class NonLimberPlan:
-    """
+    r"""
     Precomputed quadrature of :func:`nonlimber_cls`.
 
-    Created by :func:`nonlimber_plan`. For shell *a* and the *i*-th
-    computed multipole, ``rules[a][i]`` is a tuple ``(start, stop, w)``:
-    the inner integrals at the wavenumbers ``k[start:stop]`` of the grid
-    are ``w @ g``, with ``g`` the integrand at the knots of the shell.
+    Created by :func:`nonlimber_plan`. The rules are for the half shells
+    :math:`[b \, \Delta x, (b + 1) \, \Delta x]`. For half *b* and the
+    *i*-th computed multipole, ``rules[b][i]`` is a tuple
+    ``(start, stop, w)``: the integrals over the half at the wavenumbers
+    ``k[start:stop]`` of the grid are ``w @ g``, with ``g`` the integrand
+    at the knots of the half.
     """
 
     dx: float
@@ -213,11 +210,16 @@ class NonLimberPlan:
     q: float
     rules: list[list[tuple[int, int, NDArray[np.float64]]]]
 
+    @property
+    def nshells(self) -> int:
+        """Number of shells the plan is for."""
+        return len(self.rules) - 1
+
     def save(self, path: str) -> None:
         """Save the plan to a ``.npz`` file."""
         arrays = {
-            f"{a}_{i}": w
-            for a, rules in enumerate(self.rules)
+            f"{b}_{i}": w
+            for b, rules in enumerate(self.rules)
             for i, (_, _, w) in enumerate(rules)
         }
         starts = np.array([[r[0] for r in rules] for rules in self.rules])
@@ -234,12 +236,12 @@ class NonLimberPlan:
         with np.load(path) as f:
             dx, lmax, nknot, density, q = f["meta"]
             rules = []
-            for a, starts in enumerate(f["starts"]):
-                rules_a = []
+            for b, starts in enumerate(f["starts"]):
+                rules_b = []
                 for i, start in enumerate(starts):
-                    w = f[f"{a}_{i}"]
-                    rules_a.append((int(start), int(start) + len(w), w))
-                rules.append(rules_a)
+                    w = f[f"{b}_{i}"]
+                    rules_b.append((int(start), int(start) + len(w), w))
+                rules.append(rules_b)
         return cls(float(dx), int(lmax), int(nknot), float(density), float(q), rules)
 
 
@@ -264,17 +266,16 @@ def nonlimber_plan(  # noqa: PLR0913
     shell :math:`a` spans :math:`[a \, \Delta x, (a + 2) \, \Delta x]` in
     comoving distance in every cosmology, with the kink of its window at
     :math:`(a + 1) \, \Delta x`, since every edge of the grid is a
-    multiple of :math:`\Delta x`. The adaptive quadrature rules of
-    pylevin for the inner integrals of each shell are therefore
-    computed once, for a representative integrand: a triangular window
-    times :math:`\sqrt{P(k, z)}` of the reference cosmology. They are
-    combined with a piecewise cubic spline in comoving distance, with
-    *nknot* knots on each half of the shell, into one matrix per shell
-    and multipole. With the plan, :func:`nonlimber_cls` only evaluates
-    the integrand at the knots, which is hundreds of times faster than
-    solving the integrals.
-
-    This requires pylevin 2.0 or later, which exports quadrature rules.
+    multiple of :math:`\Delta x`. The inner integrals of each shell are
+    the sums of integrals over its two halves, each of which is shared
+    with a neighbouring shell. The adaptive quadrature rules of pylevin
+    for the halves are therefore computed once, in one diagonal pylevin
+    instance with one representative integrand per wavenumber:
+    :math:`\sqrt{P(k, z)}` of the reference cosmology. They are combined
+    with a cubic spline in comoving distance, with *nknot* knots on each
+    half, into one matrix per half and multipole. With the plan,
+    :func:`nonlimber_cls` only evaluates the integrand at the knots,
+    which is hundreds of times faster than solving the integrals.
 
     Parameters
     ----------
@@ -314,38 +315,74 @@ def nonlimber_plan(  # noqa: PLR0913
         The plan for :func:`nonlimber_cls`.
 
     """
-    if not hasattr(pylevin.pylevin, "get_quadrature"):
-        msg = "nonlimber_plan requires pylevin 2.0 or later"
-        raise ImportError(msg)
     nthread = int(
         nthread or os.environ.get("SLURM_CPUS_PER_TASK") or os.cpu_count() or 1
     )
     ell, k = _ell_grid(lmax), _k_grid(density)
-    rules = []
-    for a in range(nshells):
-        lo, mid, hi = a * dx, (a + 1) * dx, (a + 2) * dx
-        chi = np.linspace(lo, hi, 400)[1:-1]
-        sqrtp = np.sqrt(pk(cosmo.inv_comoving_distance(chi), k))
-        tri = (1 - np.abs(chi - mid) / dx)[:, None]
-        knots = _knots(a, dx, nknot)
-        rules_a = []
+    nhalf, nell = nshells + 1, len(ell)
+
+    # wavenumbers of half b at ell: those of the shells b - 1 and b
+    ranges = []
+    for b in range(nhalf):
         for el in ell:
-            idx = np.nonzero(_k_mask(k, el, lo, hi, q))[0]
-            start, stop = int(idx[0]), int(idx[-1]) + 1
-            ks, f = k[start:stop], tri * sqrtp[:, start:stop]
-            w, i8 = _rule(chi, f, ks, el, knots, ncol=8, nthread=nthread)
-            if robust:
-                w6, i6 = _rule(chi, f, ks, el, knots, ncol=6, nthread=nthread)
-                j = np.nonzero(np.abs(i8 - i6) > tol * np.quantile(np.abs(i8), 0.98))[0]
-                if len(j):
-                    w10, i10 = _rule(
-                        chi, f[:, j], ks[j], el, knots, ncol=10, nthread=nthread
-                    )
-                    vals = np.stack([i8[j], i6[j], i10])
-                    med = np.argsort(vals, axis=0)[1]
-                    w[j] = np.choose(med[:, None], [w[j], w6[j], w10])
-            rules_a.append((start, stop, w))
-        rules.append(rules_a)
+            m = np.zeros(len(k), dtype=bool)
+            for a in range(max(b - 1, 0), min(b, nshells - 1) + 1):
+                m |= _k_mask(k, el, a * dx, (a + 2) * dx, q)
+            idx = np.nonzero(m)[0]
+            ranges.append((int(idx[0]), int(idx[-1]) + 1))
+    counts = [stop - start for start, stop in ranges]
+    bounds = np.r_[0, np.cumsum(counts)]
+    kidx = np.concatenate([np.arange(start, stop) for start, stop in ranges])
+    half = np.repeat(np.repeat(np.arange(nhalf), nell), counts)
+
+    # one integrand per wavenumber, on all halves
+    x = np.linspace(0.0, nhalf * dx, 100 * nhalf + 1)
+    f = np.sqrt(pk(cosmo.inv_comoving_distance(x), k))
+    solve = functools.partial(_rules, x, f, nthread=nthread)
+    args = (
+        # boost's j_ell fails at nodes rounded below 0
+        np.maximum(half * dx, 1e-6 * dx),
+        (half + 1) * dx,
+        k[kidx],
+        np.repeat(np.tile(ell, nhalf), counts),
+        kidx,
+    )
+    rules8 = solve(*args, ncol=8)
+
+    # robust: per integral, the rule of the median of n_col 8, 6, 10
+    choice: dict[int, tuple] = {}
+    if robust:
+        rules6 = solve(*args, ncol=6)
+        i8, i6 = rules8[3], rules6[3]
+        bad = np.concatenate([
+            np.abs(i8[v0:v1] - i6[v0:v1]) > tol * np.quantile(np.abs(i8[v0:v1]), 0.98)
+            for v0, v1 in itertools.pairwise(bounds)
+        ])
+        j = np.nonzero(bad)[0]
+        if len(j):
+            rules10 = solve(*(arg[j] for arg in args), ncol=10)
+            vals = np.stack([i8[j], i6[j], rules10[3]])
+            for jj, (v, med) in enumerate(
+                zip(j, np.argsort(vals, axis=0)[1], strict=True)
+            ):
+                if med == 1:
+                    choice[int(v)] = (rules6, v)
+                elif med == 2:
+                    choice[int(v)] = (rules10, jj)
+
+    rules = []
+    for b in range(nhalf):
+        knots = np.linspace(b * dx, (b + 1) * dx, nknot)
+        v0, v1 = bounds[b * nell], bounds[(b + 1) * nell]
+        w = _rule_matrix(*rules8[:2], rules8[2][v0 : v1 + 1], knots)
+        for v in range(v0, v1):
+            if v in choice:
+                (nodes, weights, offsets, _), p = choice[v]
+                w[v - v0] = _rule_matrix(nodes, weights, offsets[p : p + 2], knots)[0]
+        rules.append([
+            (start, stop, w[bounds[b * nell + i] - v0 : bounds[b * nell + i + 1] - v0])
+            for i, (start, stop) in enumerate(ranges[b * nell : (b + 1) * nell])
+        ])
     return NonLimberPlan(
         float(dx), int(lmax), int(nknot), float(density), float(q), rules
     )
@@ -359,27 +396,33 @@ def _planned_inner(
     k: NDArray[np.float64],
 ) -> NDArray[np.float64]:
     """Inner integrals I_a(ell, k) of all shells from a plan."""
-    if len(ws) > len(plan.rules):
-        msg = f"plan has {len(plan.rules)} shells, but there are {len(ws)}"
+    if len(ws) > plan.nshells:
+        msg = f"plan has {plan.nshells} shells, but there are {len(ws)}"
         raise ValueError(msg)
-    dh = cosmo.hubble_distance
-    inner = np.zeros((len(ws), len(plan.rules[0]), len(k)))
+    dh, dx, nknot = cosmo.hubble_distance, plan.dx, plan.nknot
+    ell = _ell_grid(plan.lmax)
+    inner = np.zeros((len(ws), len(ell), len(k)))
     for a, w in enumerate(ws):
         z_edges = np.array([w.za[0], w.za[np.argmax(w.wa)], w.za[-1]])
         if not np.allclose(
             cosmo.comoving_distance(z_edges),
-            plan.dx * (a + np.arange(3)),
+            dx * (a + np.arange(3)),
             rtol=1e-6,
-            atol=1e-6 * plan.dx,
+            atol=1e-6 * dx,
         ):
             msg = (
                 f"shell {a} is not on the comoving grid of the plan with "
-                f"spacing {plan.dx}; use glass.distance_grid with dx={plan.dx}"
+                f"spacing {dx}; use glass.distance_grid with dx={dx}"
                 " and glass.linear_windows"
             )
             raise ValueError(msg)
-        left, right = _knots(a, plan.dx, plan.nknot)
-        z = cosmo.inv_comoving_distance(np.r_[left, right[1:]])
+        # knots of the two halves; the middle one is in both
+        z = cosmo.inv_comoving_distance(
+            np.r_[
+                np.linspace(a * dx, (a + 1) * dx, nknot),
+                np.linspace((a + 1) * dx, (a + 2) * dx, nknot),
+            ]
+        )
         # unit normalisation in comoving distance, on the same grid as without plan
         za = np.linspace(w.za[0], w.za[-1], 400)
         norm = np.trapezoid(
@@ -388,8 +431,14 @@ def _planned_inner(
         )
         kernel = np.interp(z, w.za, w.wa) * cosmo.H_over_H0(z) / dh / norm
         g = kernel[:, None] * np.sqrt(pk(z, k))
-        for i, (start, stop, wm) in enumerate(plan.rules[a]):
-            inner[a, i, start:stop] = np.einsum("kj,jk->k", wm, g[:, start:stop])
+        for i, el in enumerate(ell):
+            idx = np.nonzero(_k_mask(k, el, a * dx, (a + 2) * dx, plan.q))[0]
+            start, stop = int(idx[0]), int(idx[-1]) + 1
+            for b, gb in ((a, g[:nknot]), (a + 1, g[nknot:])):
+                s, _, wm = plan.rules[b][i]
+                inner[a, i, start:stop] += np.einsum(
+                    "kj,jk->k", wm[start - s : stop - s], gb[:, start:stop]
+                )
     return inner
 
 
@@ -462,9 +511,8 @@ def nonlimber_cls(  # noqa: PLR0913
     robust
         Guard against rare isolated pylevin errors by solving each
         wavenumber twice and taking a median of three where the two
-        disagree. This doubles the cost. The errors reach a few per cent
-        of single shell spectra, but in tests sums over many shells, such
-        as lensing spectra, changed by less than 1e-4 without it.
+        disagree. This doubles the cost. With pylevin 2.0.1, the errors
+        reach 3e-3 of the amplitude of single shell integrals in tests.
     plan
         Precomputed quadrature from :func:`nonlimber_plan`. The shells
         must then lie on its comoving grid, and *lmax*, *density* and *q*

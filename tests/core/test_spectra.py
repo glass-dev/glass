@@ -8,6 +8,7 @@ import pytest
 pytest.importorskip("pylevin", reason="tests require pylevin")
 pytest.importorskip("scipy", reason="tests require scipy")
 
+from scipy.interpolate import RegularGridInterpolator
 from scipy.special import spherical_jn
 
 import glass
@@ -83,17 +84,19 @@ def test_nonlimber_cls() -> None:
 
 
 def assert_close_spectra(
-    cls: list[FloatArray], ref: list[FloatArray], tol: float
+    cls: list[FloatArray],
+    ref: list[FloatArray],
+    tol: float | FloatArray,
+    lmin: int = 1,
 ) -> None:
     """|cls - ref| <= tol sqrt(ref_aa ref_bb) for every pair in GLASS order."""
     n = int((np.sqrt(8 * len(ref) + 1) - 1) / 2)
     pairs = [(i, j) for i in range(n) for j in range(i, -1, -1)]
-    auto = {i: ref[pairs.index((i, i))][1:] for i in range(n)}
+    auto = {i: ref[pairs.index((i, i))][lmin:] for i in range(n)}
+    tol = np.broadcast_to(tol, ref[0].shape)[lmin:]
     for cl, cr, (i, j) in zip(cls, ref, pairs, strict=True):
-        assert np.all(np.abs(cl[1:] - cr[1:]) <= tol * np.sqrt(auto[i] * auto[j])), (
-            i,
-            j,
-        )
+        err = np.abs(cl[lmin:] - cr[lmin:])
+        assert np.all(err <= tol * np.sqrt(auto[i] * auto[j])), (i, j)
 
 
 def test_nonlimber_plan(tmp_path) -> None:
@@ -105,7 +108,7 @@ def test_nonlimber_plan(tmp_path) -> None:
     kw = {"nthread": 1, "density": 80}
 
     plan = glass.spectra.nonlimber_plan(pk, cosmo, lmax, len(ws) + 1, **kw)
-    assert len(plan.rules) == len(ws) + 1
+    assert plan.nshells == len(ws) + 1
 
     direct = glass.spectra.nonlimber_cls(pk, cosmo, ws, lmax, **kw)
     planned = glass.spectra.nonlimber_cls(pk, cosmo, ws, lmax, plan=plan)
@@ -136,3 +139,102 @@ def test_nonlimber_plan(tmp_path) -> None:
         )
     with pytest.raises(ValueError, match="lmax"):
         glass.spectra.nonlimber_cls(pk, cosmo, ws, lmax + 1, plan=plan)
+
+
+def test_nonlimber_cls_camb() -> None:
+    """Compare with the non-Limber number counts of CAMB at high accuracy."""
+    camb = pytest.importorskip("camb", reason="test requires camb")
+    from camb.sources import SplinedSourceWindow
+
+    pars = camb.set_params(
+        H0=67.5,
+        ombh2=0.022,
+        omch2=0.122,
+        mnu=0.0,
+        num_massive_neutrinos=0,
+        As=2.1e-9,
+        ns=0.965,
+        WantCls=False,
+    )
+    pars.Want_CMB = False
+    pars.NonLinear = camb.model.NonLinear_none
+    bg = camb.get_background(pars)
+
+    class CambCosmology:
+        hubble_distance = 299792.458 / pars.H0
+
+        def H_over_H0(self, z: FloatArray) -> FloatArray:  # noqa: N802
+            return np.asarray(bg.hubble_parameter(z)) / pars.H0
+
+        def comoving_distance(self, z: FloatArray) -> FloatArray:
+            return np.asarray(bg.comoving_radial_distance(z))
+
+        def inv_comoving_distance(self, x: FloatArray) -> FloatArray:
+            return np.asarray(bg.redshift_at_comoving_radial_distance(x))
+
+    cosmo = CambCosmology()
+    ws = glass.linear_windows(glass.distance_grid(cosmo, 0.0, 0.3, dx=200.0))
+    lmax = 100
+
+    # CAMB's density source is synchronous gauge CDM transformed to
+    # Newtonian gauge, d_N = d_c + 3 (aH/k)^2 v_N, which changes l = 2 by
+    # 1%: apply the same transformation to P(k) through the transfers
+    zmax = ws[-1].za[-1] + 0.1
+    p = camb.get_matter_power_interpolator(
+        pars,
+        nonlinear=False,
+        hubble_units=False,
+        k_hunit=False,
+        kmax=100.0,
+        zmax=zmax,
+        var1="delta_cdm",
+        var2="delta_cdm",
+        extrap_kmax=True,
+    )
+    zs = np.linspace(zmax, 0.0, 40)
+    tp = pars.copy()
+    tp.set_matter_power(redshifts=list(zs), kmax=10.0)
+    tr = camb.get_results(tp).get_matter_transfer_data()
+    dc = tr.transfer_data[camb.model.Transfer_cdm - 1]
+    vn = tr.transfer_data[camb.model.Transfer_Newt_vel_cdm - 1]
+    ah = np.asarray(bg.hubble_parameter(zs)) / (1 + zs) / 299792.458
+    ratio = 1 + 3 * ah**2 * vn / (tr.q[:, None] ** 2 * dc)
+    gauge = RegularGridInterpolator((np.log(tr.q), zs[::-1]), ratio[:, ::-1])
+
+    def pk_newtonian(z: FloatArray, k: FloatArray) -> FloatArray:
+        lk = np.clip(np.log(k), np.log(tr.q[0]), np.log(tr.q[-1]))
+        lk_, z_ = np.meshgrid(lk, z)
+        return p.P(z, k, grid=True) * gauge((lk_, z_)) ** 2
+
+    cls = glass.spectra.nonlimber_cls(pk_newtonian, cosmo, ws, lmax)
+
+    # number counts of the density term only, without Limber
+    pars.WantCls = True
+    pars.set_accuracy(AccuracyBoost=3, lSampleBoost=50, lAccuracyBoost=3)
+    pars.set_for_lmax(lmax, lens_potential_accuracy=0)
+    pars.SourceTerms.limber_windows = False
+    pars.SourceTerms.counts_density = True
+    for term in (
+        "redshift",
+        "lensing",
+        "velocity",
+        "radial",
+        "timedelay",
+        "ISW",
+        "potential",
+        "evolve",
+    ):
+        setattr(pars.SourceTerms, f"counts_{term}", False)
+    pars.SourceWindows = [
+        SplinedSourceWindow(
+            z=np.maximum(w.za, 1e-5),
+            W=w.wa / np.trapezoid(w.wa, w.za),
+            source_type="counts",
+        )
+        for w in ws
+    ]
+    cd = camb.get_results(pars).get_source_cls_dict(raw_cl=True, lmax=lmax)
+    n = len(ws)
+    ref = [cd[f"W{i + 1}xW{j + 1}"] for i in range(n) for j in range(i, -1, -1)]
+
+    assert_close_spectra(cls, ref, 2e-3, lmin=2)
