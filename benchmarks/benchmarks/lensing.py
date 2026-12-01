@@ -65,7 +65,7 @@ def benchmark(xp: ModuleType) -> None:
     # compute the angular matter power spectra of the shells with CAMB
     cls = [
         xp.asarray(cl)
-        for cl in glass.ext.camb.matter_cls(  # ty: ignore[unresolved-attribute]
+        for cl in glass.ext.camb.matter_cls(  # ty: ignore[missing-union-attribute]
             pars,
             lmax,
             shells_np,
@@ -109,7 +109,7 @@ def benchmark(xp: ModuleType) -> None:
             # compute shear field
             glass.from_convergence(convergence.kappa, shear=True)  # ty: ignore[no-matching-overload]
 
-        return convergence.kappa  # ty: ignore[invalid-return-type]
+        return convergence.kappa  # ty: ignore[invalid-explicit-return]
 
     # Run benchmark passing convergence and matter
     run_benchmark(

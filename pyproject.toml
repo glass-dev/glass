@@ -330,7 +330,7 @@ rules.unsupported-operator = "ignore"
 include = [
     "benchmarks/**",
 ]
-rules.unresolved-import = "ignore"
+rules.import-not-found = "ignore"
 
 [[tool.ty.overrides]]
 include = [

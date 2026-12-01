@@ -42,17 +42,17 @@ def test_from_key(jnp: ModuleType) -> None:
 
 def test_key(jnp: ModuleType) -> None:
     rng = glass.rng.default_rng(xp=jnp)
-    rngkey, outkey = jax.random.split(rng.key, 2)  # ty: ignore[unresolved-attribute]
-    key = rng.split()  # ty: ignore[unresolved-attribute]
-    assert jnp.all(rng.key == rngkey)  # ty: ignore[unresolved-attribute]
+    rngkey, outkey = jax.random.split(rng.key, 2)  # ty: ignore[missing-union-attribute]
+    key = rng.split()  # ty: ignore[missing-union-attribute]
+    assert jnp.all(rng.key == rngkey)  # ty: ignore[missing-union-attribute]
     assert jnp.all(key == outkey)
 
 
 def test_spawn(jnp: ModuleType) -> None:
     rng = glass.rng.default_rng(xp=jnp)
-    key, *subkeys = jax.random.split(rng.key, 4)  # ty: ignore[unresolved-attribute]
-    subrngs = rng.spawn(3)  # ty: ignore[unresolved-attribute]
-    assert rng.key == key  # ty: ignore[unresolved-attribute]
+    key, *subkeys = jax.random.split(rng.key, 4)  # ty: ignore[missing-union-attribute]
+    subrngs = rng.spawn(3)  # ty: ignore[missing-union-attribute]
+    assert rng.key == key  # ty: ignore[missing-union-attribute]
     assert isinstance(subrngs, list)
     assert len(subrngs) == 3
     for subrng, subkey in zip(subrngs, subkeys, strict=False):
@@ -79,9 +79,9 @@ def test_random(
     size_input: int | tuple[int, ...] | None,
 ) -> None:
     rng = glass.rng.default_rng(xp=jnp)
-    key = rng.key  # ty: ignore[unresolved-attribute]
+    key = rng.key  # ty: ignore[missing-union-attribute]
     rvs = rng.random(size=size_input)
-    assert rng.key != key  # ty: ignore[unresolved-attribute]
+    assert rng.key != key  # ty: ignore[missing-union-attribute]
     assert jnp.asarray(rvs).shape == shape_output
     assert jnp.min(rvs) >= 0.0
     assert jnp.max(rvs) < 1.0
@@ -116,9 +116,9 @@ def test_normal(
     size_input: int | tuple[int, ...] | None,
 ) -> None:
     rng = glass.rng.default_rng(xp=jnp)
-    key = rng.key  # ty: ignore[unresolved-attribute]
+    key = rng.key  # ty: ignore[missing-union-attribute]
     rvs = rng.normal(loc=loc, scale=scale, size=size_input)
-    assert rng.key != key  # ty: ignore[unresolved-attribute]
+    assert rng.key != key  # ty: ignore[missing-union-attribute]
     assert jnp.asarray(rvs).shape == shape_output
     assert isinstance(rvs, ArrayLike)
 
@@ -162,9 +162,9 @@ def test_standard_normal(
     size_input: int | tuple[int, ...] | None,
 ) -> None:
     rng = glass.rng.default_rng(xp=jnp)
-    key = rng.key  # ty: ignore[unresolved-attribute]
+    key = rng.key  # ty: ignore[missing-union-attribute]
     rvs = rng.standard_normal(size=size_input)
-    assert rng.key != key  # ty: ignore[unresolved-attribute]
+    assert rng.key != key  # ty: ignore[missing-union-attribute]
     assert jnp.asarray(rvs).shape == shape_output
     assert isinstance(rvs, ArrayLike)
 
@@ -193,9 +193,9 @@ def test_poisson(
     size_input: int | tuple[int, ...] | None,
 ) -> None:
     rng = glass.rng.default_rng(xp=jnp)
-    key = rng.key  # ty: ignore[unresolved-attribute]
+    key = rng.key  # ty: ignore[missing-union-attribute]
     rvs = rng.poisson(lam=lam, size=size_input)
-    assert rng.key != key  # ty: ignore[unresolved-attribute]
+    assert rng.key != key  # ty: ignore[missing-union-attribute]
     assert jnp.asarray(rvs).shape == shape_output
     assert isinstance(rvs, ArrayLike)
 
@@ -241,9 +241,9 @@ def test_uniform(
     size_input: int | tuple[int, ...] | None,
 ) -> None:
     rng = glass.rng.default_rng(xp=jnp)
-    key = rng.key  # ty: ignore[unresolved-attribute]
+    key = rng.key  # ty: ignore[missing-union-attribute]
     rvs = rng.uniform(low=low, high=high, size=size_input)
-    assert rng.key != key  # ty: ignore[unresolved-attribute]
+    assert rng.key != key  # ty: ignore[missing-union-attribute]
     assert jnp.asarray(rvs).shape == shape_output
     assert jnp.all(rvs >= low)
     assert jnp.all(rvs < high)
@@ -295,9 +295,9 @@ def test_multinomial(
     size_input: int | tuple[int, ...] | None,
 ) -> None:
     rng = glass.rng.default_rng(xp=jnp)
-    key = rng.key  # ty: ignore[unresolved-attribute]
+    key = rng.key  # ty: ignore[missing-union-attribute]
     rvs = rng.multinomial(n, pvals, size=size_input)
-    assert rng.key != key  # ty: ignore[unresolved-attribute]
+    assert rng.key != key  # ty: ignore[missing-union-attribute]
     assert jnp.all(jnp.sum(rvs, axis=-1) == n)
     assert jax.dtypes.issubdtype(rvs.dtype, jnp.integer)
     assert rvs.shape == shape_output
