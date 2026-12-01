@@ -65,7 +65,7 @@ def benchmark(xp: ModuleType) -> None:
     # compute the angular matter power spectra of the shells with CAMB
     cls = [
         xp.asarray(cl)
-        for cl in glass.ext.camb.matter_cls(  # ty: ignore[missing-attribute]
+        for cl in glass.ext.camb.matter_cls(  # ty: ignore[missing-union-attribute]
             pars,
             lmax,
             shells_np,

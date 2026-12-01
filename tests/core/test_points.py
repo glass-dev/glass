@@ -115,12 +115,12 @@ def test_broadcast_inputs(xp: ModuleType) -> None:
     )
 
     assert dims == (3, 2)
-    assert bias.shape == dims  # ty: ignore[missing-attribute]
+    assert bias.shape == dims  # ty: ignore[missing-union-attribute]
     assert xp.all(bias == bias_in)
     xpx.testing.assert_equal(delta, xp.zeros_like(delta))
-    assert ngal.shape == dims  # ty: ignore[missing-attribute]
+    assert ngal.shape == dims  # ty: ignore[missing-union-attribute]
     xpx.testing.assert_equal(ngal[0, :], ngal_in)  # ty: ignore[not-subscriptable]
-    assert vis.shape == delta.shape  # ty: ignore[missing-attribute]
+    assert vis.shape == delta.shape  # ty: ignore[missing-union-attribute]
     xpx.testing.assert_equal(vis[0, 0, :], vis_in)  # ty: ignore[not-subscriptable]
 
 
