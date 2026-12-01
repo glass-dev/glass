@@ -109,7 +109,7 @@ def benchmark(xp: ModuleType) -> None:
             # compute shear field
             glass.from_convergence(convergence.kappa, shear=True)  # ty: ignore[no-matching-overload]
 
-        return convergence.kappa  # ty: ignore[invalid-return-type]
+        return convergence.kappa  # ty: ignore[invalid-explicit-return]
 
     # Run benchmark passing convergence and matter
     run_benchmark(
