@@ -8,7 +8,7 @@ Angular power spectra of GLASS matter shells without the Limber
 approximation, using the Levin method for the Bessel integrals as
 implemented by `pylevin <https://github.com/rreischke/levin_bessel>`_.
 
-This module requires the optional ``pylevin`` (2.0.1 or later) and
+This module requires the optional ``pylevin`` (2.1.0 or later) and
 ``scipy`` packages and is not imported by ``import glass``.
 
 .. autofunction:: nonlimber_cls
@@ -38,10 +38,11 @@ import pylevin
 from scipy import sparse
 from scipy.interpolate import CubicSpline
 
-# 2.0 exports quadrature rules, 2.0.1 refines unresolved integrands
+# 2.0 exports quadrature rules, 2.0.1 refines unresolved integrands,
+# 2.1.0 stores the rules in the first call
 _PYLEVIN = re.match(r"(\d+)\.(\d+)\.(\d+)", importlib.metadata.version("pylevin"))
-if _PYLEVIN is None or tuple(map(int, _PYLEVIN.groups())) < (2, 0, 1):
-    msg = "glass.spectra requires pylevin 2.0.1 or later"
+if _PYLEVIN is None or tuple(map(int, _PYLEVIN.groups())) < (2, 1, 0):
+    msg = "glass.spectra requires pylevin 2.1.0 or later"
     raise ImportError(msg)
 
 if TYPE_CHECKING:
@@ -71,9 +72,17 @@ def _levin(  # noqa: PLR0913
     za, chi, kernel = window
     f = np.sqrt(pk(za, ks)) * kernel[:, None]
     lp = pylevin.pylevin(0, chi, f, True, True, nthread, True)  # noqa: FBT003
-    # n_col, n_bisec, rel_acc, super_accurate (False aborts), verbose,
-    # tol_abs (>0 stops early)
-    lp.set_levin(ncol, 32, 1e-4, True, False, 0.0)  # noqa: FBT003
+    # n_col, n_bisec, rel_acc; gsl Bessel functions abort, tol_abs > 0 stops
+    # early, and one call needs no stored rules
+    lp.set_levin(
+        ncol,
+        32,
+        1e-4,
+        super_accurate=True,
+        verbose=False,
+        tol_abs_in=0.0,
+        store_first_call=False,
+    )
     out = np.zeros(len(ks))
     lp.levin_integrate_bessel_single(
         np.full(len(ks), chi[0]),
@@ -94,7 +103,7 @@ def _robust(
     Compute I(ell, k) robustly against rare pylevin glitches.
 
     pylevin returns wrong values at rare isolated k (deterministic, and
-    flipped by 1e-16 input changes). With 2.0.1 they reach 3e-3 of the
+    flipped by 1e-16 input changes). With 2.1.0 they reach 6e-3 of the
     amplitude at n_col 8 and 3e-2 at n_col 6 in tests. Each n_col has
     its own glitches, and I(k) is not smooth on the k grid at high l,
     so neighbour tests cannot find them. Compute
@@ -156,15 +165,14 @@ def _rules(  # noqa: PLR0913, PLR0917
     Integral *p* is of column ``integrand[p]`` of *f* times the Bessel
     function of order ``ells[p]`` at ``ks[p] x``, from ``lo[p]`` to
     ``hi[p]``, as in one diagonal pylevin instance with an integrand
-    map. The first call determines the subintervals, the second stores
-    the rules. Returns the nodes, weights and offsets of the rules, and
+    map. The call determines the subintervals and stores the rules.
+    Returns the nodes, weights and offsets of the rules, and
     the integrals.
     """
     lp = pylevin.pylevin(0, x, f, False, False, nthread, True)  # noqa: FBT003
     lp.set_levin(ncol, 32, 1e-4, True, False, 0.0)  # noqa: FBT003
     out = np.zeros(len(ks))
-    for _ in range(2):
-        lp.levin_integrate_bessel_single(lo, hi, ks, ells, out, integrand=integrand)
+    lp.levin_integrate_bessel_single(lo, hi, ks, ells, out, integrand=integrand)
     nodes, weights, offsets = lp.get_quadrature()
     return np.asarray(nodes), np.asarray(weights), np.asarray(offsets), out
 
@@ -340,8 +348,7 @@ def nonlimber_plan(  # noqa: PLR0913
     f = np.sqrt(pk(cosmo.inv_comoving_distance(x), k))
     solve = functools.partial(_rules, x, f, nthread=nthread)
     args = (
-        # boost's j_ell fails at nodes rounded below 0
-        np.maximum(half * dx, 1e-6 * dx),
+        half * dx,
         (half + 1) * dx,
         k[kidx],
         np.repeat(np.tile(ell, nhalf), counts),
@@ -511,8 +518,8 @@ def nonlimber_cls(  # noqa: PLR0913
     robust
         Guard against rare isolated pylevin errors by solving each
         wavenumber twice and taking a median of three where the two
-        disagree. This doubles the cost. With pylevin 2.0.1, the errors
-        reach 3e-3 of the amplitude of single shell integrals in tests.
+        disagree. This doubles the cost. With pylevin 2.1.0, the errors
+        reach 6e-3 of the amplitude of single shell integrals in tests.
     plan
         Precomputed quadrature from :func:`nonlimber_plan`. The shells
         must then lie on its comoving grid, and *lmax*, *density* and *q*
