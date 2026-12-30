@@ -227,7 +227,7 @@ class RadialWindow:
 
     za: FloatArray
     wa: FloatArray
-    zeff: float = math.nan
+    zeff: float | FloatArray = math.nan
 
     def __array_namespace__(self, **kwargs: str | None) -> ModuleType:
         """
@@ -251,7 +251,12 @@ class RadialWindow:
         - Determines xp from za and wa.
 
         """
-        if math.isnan(self.zeff):
+        # Check the default NaN in Python and array scalars in their own namespace.
+        if isinstance(self.zeff, (float, int)):
+            missing = math.isnan(self.zeff)
+        else:
+            missing = self.__array_namespace__().isnan(self.zeff)
+        if missing:
             object.__setattr__(self, "zeff", self._calculate_zeff())
 
     def __iter__(self) -> Iterator[FloatArray]:
@@ -263,7 +268,7 @@ class RadialWindow:
         """
         yield from (self.za, self.wa, self.zeff)  # ty: ignore[invalid-yield]
 
-    def _calculate_zeff(self) -> float:
+    def _calculate_zeff(self) -> float | FloatArray:
         """
         Calculate ``zeff`` if not given.
 
@@ -273,12 +278,9 @@ class RadialWindow:
 
         """
         if self.za.shape[0] > 0:
-            return float(
-                uxpx.trapezoid(
-                    self.za * self.wa,
-                    self.za,
-                )
-                / uxpx.trapezoid(self.wa, self.za),
+            return uxpx.trapezoid(self.za * self.wa, self.za) / uxpx.trapezoid(
+                self.wa,
+                self.za,
             )
         return math.nan
 
@@ -346,8 +348,7 @@ def tophat_windows(
         n = int(max(xp.round((zmax - zmin) / dz), 2))
         z = xp.linspace(zmin, zmax, n, dtype=xp.float64)
         w = wht(z)
-        zeff = uxpx.trapezoid(w * z, z) / uxpx.trapezoid(w, z)
-        ws.append(RadialWindow(z, w, float(zeff)))
+        ws.append(RadialWindow(z, w))
     return ws
 
 
@@ -416,7 +417,7 @@ def linear_windows(
         )
         if weight is not None:
             w *= weight(z)
-        ws.append(RadialWindow(z, w, float(zmid)))
+        ws.append(RadialWindow(z, w, zmid))
     return ws
 
 

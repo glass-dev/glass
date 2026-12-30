@@ -69,19 +69,31 @@ def test_density_weight(
     )
 
 
+def test_radial_window_zeff(jnp: ModuleType) -> None:
+    """Check the gradient of the effective redshift with respect to the weights."""
+    z = jnp.asarray([0.0, 1.0, 2.0])
+
+    def effective_redshift(w: FloatArray) -> FloatArray:
+        return jnp.asarray(glass.RadialWindow(z, jnp.asarray(w)).zeff)
+
+    jax.test_util.check_grads(
+        effective_redshift, (jnp.asarray([1.0, 2.0, 3.0]),), order=1
+    )
+
+
 @pytest.mark.filterwarnings(
     "ignore:first tophat window does not start at redshift zero",
 )
 def test_tophat_windows(jnp: ModuleType) -> None:
     """Tests glass.tophat_windows is auto differentiable."""
-    pytest.skip("glass.tophat_windows is not auto differentiable")
-
     zb = jnp.asarray([0.0, 0.1, 0.2, 0.5, 1.0, 2.0])
 
-    def tophat_windows_diffable(zb: FloatArray) -> list[tuple[FloatArray, FloatArray]]:
+    def tophat_windows_diffable(
+        zb: FloatArray,
+    ) -> list[tuple[FloatArray, FloatArray, FloatArray]]:
         dz = 5e-3
-        ws = glass.tophat_windows(zb, dz)
-        return [(w.za, w.wa) for w in ws]
+        ws = glass.tophat_windows(jnp.asarray(zb), dz)
+        return [(w.za, w.wa, jnp.asarray(w.zeff)) for w in ws]
 
     jax.test_util.check_grads(
         tophat_windows_diffable,
@@ -97,8 +109,6 @@ def test_linear_windows(
     weight: Callable[[FloatArray], FloatArray] | None,
 ) -> None:
     """Tests glass.linear_windows is auto differentiable."""
-    pytest.skip("glass.linear_windows is not auto differentiable")
-
     zgrid = jnp.asarray(
         [
             0.0,
@@ -111,10 +121,10 @@ def test_linear_windows(
 
     def linear_windows_diffable(
         zgrid: FloatArray,
-    ) -> list[tuple[FloatArray, FloatArray]]:
+    ) -> list[tuple[FloatArray, FloatArray, FloatArray]]:
         dz = 1e-2
-        ws = glass.linear_windows(zgrid, dz, weight=weight)
-        return [(w.za, w.wa) for w in ws]
+        ws = glass.linear_windows(jnp.asarray(zgrid), dz, weight=weight)
+        return [(w.za, w.wa, jnp.asarray(w.zeff)) for w in ws]
 
     jax.test_util.check_grads(
         linear_windows_diffable,
@@ -130,8 +140,6 @@ def test_cubic_windows(
     weight: Callable[[FloatArray], FloatArray] | None,
 ) -> None:
     """Tests glass.cubic_windows is auto differentiable."""
-    pytest.skip("glass.cubic_windows is not auto differentiable")
-
     zgrid = jnp.asarray(
         [
             0.0,
@@ -144,10 +152,10 @@ def test_cubic_windows(
 
     def cubic_windows_diffable(
         zgrid: FloatArray,
-    ) -> list[tuple[FloatArray, FloatArray]]:
+    ) -> list[tuple[FloatArray, FloatArray, FloatArray]]:
         dz = 1e-2
-        ws = glass.cubic_windows(zgrid, dz, weight=weight)
-        return [(w.za, w.wa) for w in ws]
+        ws = glass.cubic_windows(jnp.asarray(zgrid), dz, weight=weight)
+        return [(w.za, w.wa, jnp.asarray(w.zeff)) for w in ws]
 
     jax.test_util.check_grads(
         cubic_windows_diffable,
